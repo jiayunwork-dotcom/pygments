@@ -362,6 +362,21 @@ class HtmlFormatter(Formatter):
 
         .. versionadded:: 2.10
 
+    `review_controls`
+        Render the invisible direction control characters tracked by
+        :func:`pygments.lex_review` (U+061C, U+200E..U+200F, U+202A..U+202E
+        and U+2066..U+2069) as visible ``[U+XXXX]`` placeholders.  Surviving
+        control characters are replaced in place by
+        ``<span class="review-control" data-source-offset="...">`` spans;
+        characters removed by the lexer's filter chain are emitted, in source
+        order, as separate
+        ``<span class="review-control-removed" data-removed-offset="..."
+        data-removed-by="...">`` spans after the code, without taking up a
+        code line number.  No real control character is ever written to the
+        output.  Line numbers and `hl_lines` refer to the original source, so
+        CRLF normalization, BOM stripping, whitespace stripping and tab
+        expansion do not shift them.
+
 
     **Subclassing the HTML formatter**
 
@@ -433,6 +448,13 @@ class HtmlFormatter(Formatter):
         self.wrapcode = get_bool_opt(options, 'wrapcode', False)
         self.span_element_openers = {}
         self.debug_token_types = get_bool_opt(options, 'debug_token_types', False)
+
+        self.review_controls = get_bool_opt(options, 'review_controls', False)
+        # Review state, populated by pygments.review.highlight_review().
+        self._review_code = None
+        self._review_entries = None
+        self._review_removed = None
+        self._review_source_lines = None
 
         if self.tagsfile:
             if not ctags:
@@ -513,20 +535,6 @@ class HtmlFormatter(Formatter):
                 # hierarchy (necessary for CSS cascading rules!)
                 c2s[name] = (style[:-2], ttype, len(ttype))
 
-    def get_style_defs(self, arg=None):
-        """
-        Return CSS style definitions for the classes produced by the current
-        highlighting style. ``arg`` can be a string or list of selectors to
-        insert before the token type classes.
-        """
-        style_lines = []
-
-        style_lines.extend(self.get_linenos_style_defs())
-        style_lines.extend(self.get_background_style_defs(arg))
-        style_lines.extend(self.get_token_style_defs(arg))
-
-        return '\n'.join(style_lines)
-
     def get_token_style_defs(self, arg=None):
         prefix = self.get_css_prefix(arg)
 
@@ -577,6 +585,32 @@ class HtmlFormatter(Formatter):
         ]
 
         return lines
+
+    def get_review_control_style_defs(self, arg=None):
+        """CSS rules for the review-mode direction control placeholders."""
+        prefix = self.get_css_prefix(arg)
+        return [
+            prefix('review-control')
+            + ' { background-color: #f55; color: #fff; font-weight: bold; }',
+            prefix('review-control-removed')
+            + ' { background-color: #55f; color: #fff; font-weight: bold; '
+              'display: inline-block; }',
+        ]
+
+    def get_style_defs(self, arg=None):
+        """
+        Return CSS style definitions for the classes produced by the current
+        highlighting style. ``arg`` can be a string or list of selectors to
+        insert before the token type classes.
+        """
+        style_lines = []
+
+        style_lines.extend(self.get_linenos_style_defs())
+        style_lines.extend(self.get_background_style_defs(arg))
+        style_lines.extend(self.get_token_style_defs(arg))
+        style_lines.extend(self.get_review_control_style_defs(arg))
+
+        return '\n'.join(style_lines)
 
     def get_css_prefix(self, arg):
         if arg is None:
@@ -675,17 +709,20 @@ class HtmlFormatter(Formatter):
         anchor_name = self.lineanchors or self.linespans
         aln = self.anchorlinenos
         nocls = self.noclasses
+        review = self.review_controls
+        source_lines = self._review_source_lines
 
         lines = []
 
-        for i in range(fl, fl+lncount):
-            print_line = i % st == 0
-            special_line = sp and i % sp == 0
+        for i in range(lncount):
+            shown = source_lines[i] if review else fl + i
+            print_line = shown % st == 0
+            special_line = sp and shown % sp == 0
 
             if print_line:
-                line = '%*d' % (mw, i)
+                line = '%*d' % (mw, shown)
                 if aln:
-                    line = '<a href="#%s-%d">%s</a>' % (anchor_name, i, line)
+                    line = '<a href="#%s-%d">%s</a>' % (anchor_name, shown, line)
             else:
                 line = ' ' * mw
 
@@ -738,13 +775,18 @@ class HtmlFormatter(Formatter):
         anchor_name = self.lineanchors or self.linespans
         aln = self.anchorlinenos
         nocls = self.noclasses
+        review = self.review_controls
+        source_lines = self._review_source_lines
 
-        for _, inner_line in inner_lines:
-            print_line = num % st == 0
-            special_line = sp and num % sp == 0
+        for line_index, (_, inner_line) in enumerate(inner_lines):
+            # In review mode the printed number is the original source line
+            # number, ignoring linenostart.
+            shown = source_lines[line_index] if review else num
+            print_line = shown % st == 0
+            special_line = sp and shown % sp == 0
 
             if print_line:
-                line = '%*d' % (mw, num)
+                line = '%*d' % (mw, shown)
             else:
                 line = ' ' * mw
 
@@ -765,8 +807,8 @@ class HtmlFormatter(Formatter):
                 linenos = line
 
             if aln:
-                yield 1, ('<a href="#%s-%d">%s</a>' % (anchor_name, num, linenos) +
-                          inner_line)
+                yield 1, ('<a href="#%s-%d">%s</a>'
+                          % (anchor_name, shown, linenos) + inner_line)
             else:
                 yield 1, linenos + inner_line
             num += 1
@@ -775,9 +817,14 @@ class HtmlFormatter(Formatter):
         s = self.lineanchors
         # subtract 1 since we have to increment i *before* yielding
         i = self.linenostart - 1
+        source_index = 0
         for t, line in inner:
             if t:
-                i += 1
+                if self.review_controls:
+                    i = self._review_source_lines[source_index]
+                    source_index += 1
+                else:
+                    i += 1
                 href = "" if self.linenos else ' href="#%s-%d"' % (s, i)
                 yield 1, '<a id="%s-%d" name="%s-%d"%s></a>' % (s, i, s, i, href) + line
             else:
@@ -786,9 +833,14 @@ class HtmlFormatter(Formatter):
     def _wrap_linespans(self, inner):
         s = self.linespans
         i = self.linenostart - 1
+        source_index = 0
         for t, line in inner:
             if t:
-                i += 1
+                if self.review_controls:
+                    i = self._review_source_lines[source_index]
+                    source_index += 1
+                else:
+                    i += 1
                 yield 1, '<span id="%s-%d">%s</span>' % (s, i, line)
             else:
                 yield 0, line
@@ -834,6 +886,138 @@ class HtmlFormatter(Formatter):
         """HTML-escape a value and split it by newlines."""
         return value.translate(_escape_html_table).split('\n')
 
+    def set_review_data(self, code, entries, tokensource, removed):
+        """Store the review-mode data produced by :func:`pygments.lex_review`.
+
+        The token source consists of ``(ttype, value, offsets)`` triples where
+        ``offsets`` gives the original source offset of every character in
+        ``value``.
+        """
+        from pygments.review import REVIEW_CONTROL_CHARACTERS
+
+        self._review_code = code
+        self._review_entries = entries
+        self._review_removed = removed
+        self._review_controls = REVIEW_CONTROL_CHARACTERS
+        # One original line number per rendered code line; filled lazily by
+        # _format_review_lines and consumed by the line-number wrappers.
+        self._review_source_lines = []
+        self._review_removed_spans = []
+        for offset, label, removed_by in entries:
+            if removed_by is None or offset not in removed:
+                # Either the character survived (it is rendered in place) or
+                # lexer preprocessing (e.g. whitespace stripping) removed it,
+                # in which case it is not part of the filter-chain output.
+                continue
+            self._review_removed_spans.append(
+                '<span class="review-control-removed" '
+                'data-removed-offset="%d" data-removed-by="%d">%s</span>'
+                % (offset, removed_by, escape_html(label)))
+
+    def _review_span_opener(self, ttype):
+        """Return the token opening span, mirroring _format_lines caching."""
+        try:
+            return self.span_element_openers[ttype]
+        except KeyError:
+            title = ' title="{}"'.format('.'.join(ttype)) \
+                if self.debug_token_types else ''
+            if self.noclasses:
+                css_style = self._get_css_inline_styles(ttype)
+                if css_style:
+                    css_style = self.class2style[css_style][0]
+                    cspan = f'<span style="{css_style}"{title}>'
+                else:
+                    cspan = ''
+            else:
+                css_class = self._get_css_classes(ttype)
+                if css_class:
+                    cspan = f'<span class="{css_class}"{title}>'
+                else:
+                    cspan = ''
+            self.span_element_openers[ttype] = cspan
+            return cspan
+
+    def _format_review_lines(self, tokensource):
+        """Format the annotated review token stream one source line at a time.
+
+        Like `_format_lines`, but surviving review control characters are
+        replaced in place by placeholder spans and every yielded line is
+        aligned with its original source line number.
+        """
+        from pygments.review import review_label, source_line_of
+
+        lsep = self.lineseparator
+        line = []
+        first_offset = None
+        open_span = None
+
+        def close_span():
+            nonlocal open_span
+            if open_span:
+                line.append('</span>')
+                open_span = None
+
+        def flush(line_offset, empty_line=False):
+            nonlocal line, first_offset, open_span
+            close_span()
+            if empty_line:
+                # Only the terminating newline survived (a gobble filter ate
+                # all content): the newline offset is one position past the
+                # line it terminates.
+                source_line = source_line_of(self._review_code,
+                                              line_offset) - 1
+                if source_line < 1:
+                    source_line = 1
+            else:
+                if line_offset is None:
+                    line_offset = 0
+                source_line = source_line_of(self._review_code, line_offset)
+            self._review_source_lines.append(source_line)
+            yield 1, ''.join(line) + lsep
+            line = []
+            first_offset = None
+
+        for ttype, value, offsets in tokensource:
+            cspan = self._review_span_opener(ttype)
+            for ch, source_offset in zip(value, offsets):
+                if ch == '\n':
+                    # The newline itself identifies the line even if every
+                    # other character was removed by a gobble filter; an empty
+                    # line still has to occupy its original source line.
+                    if first_offset is None and not line:
+                        yield from flush(source_offset, empty_line=True)
+                    else:
+                        yield from flush(first_offset)
+                    continue
+                if first_offset is None:
+                    first_offset = source_offset
+                if cspan != open_span:
+                    close_span()
+                    if cspan:
+                        line.append(cspan)
+                    open_span = cspan
+                if ord(ch) in self._review_controls:
+                    line.append(
+                        '<span class="review-control" '
+                        'data-source-offset="%d">%s</span>'
+                        % (source_offset,
+                           escape_html(review_label(ord(ch)))))
+                else:
+                    line.append(escape_html(ch))
+
+        if line or first_offset is not None:
+            yield from flush(first_offset)
+
+    def _wrap_review_removed(self, inner):
+        """Append one placeholder span per control character removed by the
+        filter chain.  These spans live outside the code lines, so they never
+        occupy a code line number.
+        """
+        yield from inner
+        if self._review_removed_spans:
+            yield 0, self.lineseparator.join([''] +
+                                             self._review_removed_spans)
+
     def _format_lines(self, tokensource):
         """
         Just format the tokens, without any wrapping tags.
@@ -849,7 +1033,8 @@ class HtmlFormatter(Formatter):
             try:
                 cspan = self.span_element_openers[ttype]
             except KeyError:
-                title = ' title="{}"'.format('.'.join(ttype)) if self.debug_token_types else ''
+                title = ' title="{}"'.format('.'.join(ttype)) \
+                    if self.debug_token_types else ''
                 if nocls:
                     css_style = self._get_css_inline_styles(ttype)
                     if css_style:
@@ -926,6 +1111,26 @@ class HtmlFormatter(Formatter):
         """
         hls = self.hl_lines
 
+        if self.review_controls:
+            source_lines = self._review_source_lines
+            for index, (t, value) in enumerate(tokensource):
+                if t != 1:
+                    yield t, value
+                    continue
+                # hl_lines always refers to the original source line.
+                if source_lines[index] in hls:
+                    if self.noclasses:
+                        style = ''
+                        if self.style.highlight_color is not None:
+                            style = (f' style="background-color: '
+                                     f'{self.style.highlight_color}"')
+                        yield 1, f'<span{style}>{value}</span>'
+                    else:
+                        yield 1, f'<span class="hll">{value}</span>'
+                else:
+                    yield 1, value
+            return
+
         for i, (t, value) in enumerate(tokensource):
             if t != 1:
                 yield t, value
@@ -933,7 +1138,9 @@ class HtmlFormatter(Formatter):
                 if self.noclasses:
                     style = ''
                     if self.style.highlight_color is not None:
-                        style = (f' style="background-color: {self.style.highlight_color}"')
+                        style = (
+                            f' style="background-color: '
+                            f'{self.style.highlight_color}"')
                     yield 1, f'<span{style}>{value}</span>'
                 else:
                     yield 1, f'<span class="hll">{value}</span>'
@@ -969,7 +1176,16 @@ class HtmlFormatter(Formatter):
         use several different wrappers that process the original source
         linewise, e.g. line number generators.
         """
-        source = self._format_lines(tokensource)
+        if self.review_controls and self._review_code is None:
+            raise ValueError(
+                'review_controls requires the review pipeline; use '
+                'pygments.highlight() or pygments.review.highlight_review() '
+                'instead of feeding a plain token stream to the formatter')
+
+        if self.review_controls:
+            source = self._format_review_lines(tokensource)
+        else:
+            source = self._format_lines(tokensource)
 
         # As a special case, we wrap line numbers before line highlighting
         # so the line numbers get wrapped in the highlighting tag.
@@ -985,11 +1201,18 @@ class HtmlFormatter(Formatter):
             if self.linespans:
                 source = self._wrap_linespans(source)
             source = self.wrap(source)
+            if self.review_controls:
+                # Inside the <pre> block, but after (and outside) the
+                # numbered code lines.
+                source = self._wrap_review_removed(source)
             if self.linenos == 1:
                 source = self._wrap_tablelinenos(source)
             source = self._wrap_div(source)
             if self.full:
                 source = self._wrap_full(source, outfile)
+        elif self.review_controls:
+            # nowrap mode: still append the removed control characters.
+            source = self._wrap_review_removed(source)
 
         for t, piece in source:
             outfile.write(piece)

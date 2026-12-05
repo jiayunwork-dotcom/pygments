@@ -29,7 +29,7 @@ from io import StringIO, BytesIO
 __version__ = '2.19.2'
 __docformat__ = 'restructuredtext'
 
-__all__ = ['lex', 'format', 'highlight']
+__all__ = ['lex', 'format', 'highlight', 'lex_review']
 
 
 def lex(code, lexer):
@@ -47,6 +47,17 @@ def lex(code, lexer):
             raise TypeError('lex() argument must be a lexer instance, '
                             'not a class')
         raise
+
+
+def lex_review(code, lexer):
+    """
+    Locate invisible direction control characters in `code` and report which
+    filter of the `lexer`'s filter chain removes them.
+
+    See :func:`pygments.review.lex_review` for the full documentation.
+    """
+    from pygments.review import lex_review as _lex_review
+    return _lex_review(code, lexer)
 
 
 def format(tokens, formatter, outfile=None):  # pylint: disable=redefined-builtin
@@ -79,4 +90,9 @@ def highlight(code, lexer, formatter, outfile=None):
     This is the most high-level highlighting function. It combines `lex` and
     `format` in one function.
     """
+    if getattr(formatter, 'review_controls', False):
+        # Review rendering needs the original source offsets, so it cannot be
+        # expressed as a plain lex()/format() pair.
+        from pygments.review import highlight_review
+        return highlight_review(code, lexer, formatter, outfile)
     return format(lex(code, lexer), formatter, outfile)

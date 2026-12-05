@@ -14,6 +14,46 @@ Functions from the :mod:`pygments` module:
 .. autofunction:: lex
 .. autofunction:: format
 .. autofunction:: highlight
+.. autofunction:: lex_review
+
+
+Reviewing invisible direction control characters
+================================================
+
+Source code may contain invisible Unicode direction control characters
+(U+061C, U+200E..U+200F, U+202A..U+202E and U+2066..U+2069) that change how a
+line is displayed without changing its textual content, enabling misleading
+"lookalike" code.  :func:`lex_review` lists every occurrence of those
+characters together with the original source offset and, when a lexer filter
+removes one, the zero-based index of the removing filter:
+
+.. sourcecode:: python
+
+    from pygments import lex_review
+    from pygments.lexers import PythonLexer
+
+    lexer = PythonLexer()
+    lexer.add_filter('gobble', n=4)
+    for offset, label, removed_by in lex_review(source, lexer):
+        ...
+
+To render the placeholders as HTML, enable the ``review_controls`` option of
+:class:`~pygments.formatters.html.HtmlFormatter`.  Surviving control
+characters are then replaced in place by ``[U+XXXX]`` placeholder spans
+carrying a ``data-source-offset`` attribute, while characters removed by the
+filter chain are emitted after the code as spans carrying
+``data-removed-offset`` and ``data-removed-by`` attributes.  Line numbers and
+``hl_lines`` keep referring to the original source, so BOM removal, CRLF
+normalization, whitespace stripping and tab expansion never shift them:
+
+.. sourcecode:: python
+
+    from pygments import highlight
+    from pygments.formatters import HtmlFormatter
+    from pygments.lexers import PythonLexer
+
+    html = highlight(source, PythonLexer(),
+                     HtmlFormatter(review_controls=True, linenos='inline'))
 
 
 .. module:: pygments.lexers
