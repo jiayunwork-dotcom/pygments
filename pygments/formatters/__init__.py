@@ -15,7 +15,12 @@ import fnmatch
 from os.path import basename
 
 from pygments.formatters._mapping import FORMATTERS
-from pygments.plugin import find_plugin_formatters
+from pygments.plugin import (
+    FORMATTER_ENTRY_POINT,
+    PLUGIN_NAME_PREFIX,
+    PluginPolicy,
+    find_plugin_formatters,
+)
 from pygments.util import ClassNotFound
 
 __all__ = ['get_formatter_by_name', 'get_formatter_for_filename',
@@ -52,29 +57,73 @@ def get_all_formatters():
         yield formatter
 
 
-def find_formatter_class(alias):
+def find_formatter_class(alias, plugins=True):
     """Lookup a formatter by alias.
 
-    Returns None if not found.
+    Returns None if not found.  When *plugins* is false, only built-in
+    formatters are considered.
     """
     for module_name, name, aliases, _, _ in FORMATTERS.values():
         if alias in aliases:
             if name not in _formatter_cache:
                 _load_formatters(module_name)
             return _formatter_cache[name]
-    for _, cls in find_plugin_formatters():
-        if alias in cls.aliases:
-            return cls
+    if plugins:
+        for _, cls in find_plugin_formatters():
+            if alias in cls.aliases:
+                return cls
 
 
-def get_formatter_by_name(_alias, **options):
+def _resolve_policy_formatter(_alias, plugin_policy):
+    """Resolve a formatter name under a :class:`~pygments.plugin.PluginPolicy`.
+
+    A name with the ``plugin:`` prefix selects the unique approved entry
+    point for the remaining entry name; the returned value is a
+    :class:`~pygments.plugin._PolicyLease` (the entry point is not loaded
+    yet).  Any other name only matches built-in formatters, returning the
+    built-in class.
+
+    Raises :exc:`pygments.util.ClassNotFound` if there is no unique match.
+    """
+    if isinstance(_alias, str) and _alias.startswith(PLUGIN_NAME_PREFIX):
+        entry_name = _alias[len(PLUGIN_NAME_PREFIX):]
+        lease = plugin_policy._acquire(FORMATTER_ENTRY_POINT, entry_name)
+        return 'plugin', lease
+
+    if not _alias:
+        raise ClassNotFound(f"no formatter found for name {_alias!r}")
+    cls = find_formatter_class(_alias, plugins=False)
+    if cls is None:
+        raise ClassNotFound(f"no formatter found for name {_alias!r}")
+    return 'builtin', cls
+
+
+def get_formatter_by_name(_alias, plugin_policy=None, **options):
     """
     Return an instance of a :class:`.Formatter` subclass that has `alias` in its
     aliases list. The formatter is given the `options` at its instantiation.
 
     Will raise :exc:`pygments.util.ClassNotFound` if no formatter with that
     alias is found.
+
+    If *plugin_policy* is a :class:`~pygments.plugin.PluginPolicy`, names
+    with the ``plugin:`` prefix are resolved against the policy's unique
+    approved formatter entry point (only that entry point is loaded); all
+    other names are looked up among built-in formatters only.  Without a
+    policy, the historical behavior (built-ins followed by all installed
+    formatter entry points) is unchanged.
     """
+    if isinstance(plugin_policy, PluginPolicy):
+        kind, resolved = _resolve_policy_formatter(_alias, plugin_policy)
+        if kind == 'builtin':
+            return resolved(**options)
+        lease = resolved
+        formatter_cls = lease.entry_point.load()
+        lease.check()
+        formatter = formatter_cls(**options)
+        lease.check()
+        return formatter
+
     cls = find_formatter_class(_alias)
     if cls is None:
         raise ClassNotFound(f"no formatter found for name {_alias!r}")

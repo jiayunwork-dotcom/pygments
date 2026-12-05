@@ -16,7 +16,12 @@ from os.path import basename
 
 from pygments.lexers._mapping import LEXERS
 from pygments.modeline import get_filetype_from_buffer
-from pygments.plugin import find_plugin_lexers
+from pygments.plugin import (
+    LEXER_ENTRY_POINT,
+    PLUGIN_NAME_PREFIX,
+    PluginPolicy,
+    find_plugin_lexers,
+)
 from pygments.util import ClassNotFound, guess_decode
 
 COMPAT = {
@@ -107,7 +112,35 @@ def find_lexer_class_by_name(_alias):
     raise ClassNotFound(f'no lexer for alias {_alias!r} found')
 
 
-def get_lexer_by_name(_alias, **options):
+def _resolve_policy_lexer(_alias, plugin_policy):
+    """Resolve a lexer name under a :class:`~pygments.plugin.PluginPolicy`.
+
+    A name with the ``plugin:`` prefix selects the unique approved entry
+    point for the remaining entry name; the returned value is a
+    :class:`~pygments.plugin._PolicyLease` (the entry point is not loaded
+    yet).  Any other name only matches built-in lexers, returning the
+    built-in class.
+
+    Raises :exc:`pygments.util.ClassNotFound` if there is no unique match.
+    """
+    if isinstance(_alias, str) and _alias.startswith(PLUGIN_NAME_PREFIX):
+        entry_name = _alias[len(PLUGIN_NAME_PREFIX):]
+        lease = plugin_policy._acquire(LEXER_ENTRY_POINT, entry_name)
+        return 'plugin', lease
+
+    if not _alias:
+        raise ClassNotFound(f'no lexer for alias {_alias!r} found')
+
+    # lookup builtin lexers only; policy mode never scans all entry points
+    for module_name, name, aliases, _, _ in LEXERS.values():
+        if _alias.lower() in aliases:
+            if name not in _lexer_cache:
+                _load_lexers(module_name)
+            return 'builtin', _lexer_cache[name]
+    raise ClassNotFound(f'no lexer for alias {_alias!r} found')
+
+
+def get_lexer_by_name(_alias, plugin_policy=None, **options):
     """
     Return an instance of a `Lexer` subclass that has `alias` in its
     aliases list. The lexer is given the `options` at its
@@ -115,9 +148,27 @@ def get_lexer_by_name(_alias, **options):
 
     Will raise :exc:`pygments.util.ClassNotFound` if no lexer with that alias is
     found.
+
+    If *plugin_policy* is a :class:`~pygments.plugin.PluginPolicy`, names
+    with the ``plugin:`` prefix are resolved against the policy's unique
+    approved lexer entry point (only that entry point is loaded); all
+    other names are looked up among built-in lexers only.  Without a
+    policy, the historical behavior (built-ins followed by all installed
+    lexer entry points) is unchanged.
     """
     if not _alias:
         raise ClassNotFound(f'no lexer for alias {_alias!r} found')
+
+    if isinstance(plugin_policy, PluginPolicy):
+        kind, resolved = _resolve_policy_lexer(_alias, plugin_policy)
+        if kind == 'builtin':
+            return resolved(**options)
+        lease = resolved
+        lexer_cls = lease.entry_point.load()
+        lease.check()
+        lexer = lexer_cls(**options)
+        lease.check()
+        return lexer
 
     # lookup builtin lexers
     for module_name, name, aliases, _, _ in LEXERS.values():
