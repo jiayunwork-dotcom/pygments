@@ -13,6 +13,20 @@ Version 2.20.0
   code reviews, including which filter of the lexer's filter chain removed
   them.
 
+- Added ``pygments.token.RawTokenNamespace`` together with a
+  ``token_namespace`` option for ``RawTokenLexer`` and
+  ``RawTokenFormatter``.  A namespace maps project-specific raw token
+  type names (``Token.``-prefixed, e.g. ``Token.Project.Function``) to
+  standard ``STANDARD_TYPES`` types.  Reading raw token files with a
+  namespace no longer attaches custom names to the global ``Token`` tree;
+  unknown names and malformed records become ``Token.Error`` as before.
+  ``RawTokenFormatter`` writes namespace custom items back with their
+  original full names and rejects tokens from another namespace with
+  ``ValueError``.  ``HtmlFormatter`` renders namespace-bound tokens with
+  the style and debug ``title`` of their mapped standard type, allowing
+  one formatter to interleave records from different projects.  Raw
+  read/write without ``token_namespace`` is unchanged.
+
 Version 2.19.2
 --------------
 (released June 21st, 2025)

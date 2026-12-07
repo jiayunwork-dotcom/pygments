@@ -15,7 +15,7 @@ import os.path
 from io import StringIO
 
 from pygments.formatter import Formatter
-from pygments.token import Token, Text, STANDARD_TYPES
+from pygments.token import Token, Text, STANDARD_TYPES, RawTokenType
 from pygments.util import get_bool_opt, get_int_opt, get_list_opt
 
 try:
@@ -65,6 +65,20 @@ def _get_ttype_class(ttype):
         ttype = ttype.parent
         fname = STANDARD_TYPES.get(ttype)
     return fname + aname
+
+
+def _effective_ttype(ttype):
+    """
+    Return the standard token type used to style ``ttype``.
+
+    Custom raw token types registered in a ``RawTokenNamespace`` are
+    rendered exactly like the standard type they were mapped to (same
+    CSS classes, inline styles and debug title).  All other token types
+    are returned unchanged.
+    """
+    if isinstance(ttype, RawTokenType):
+        return ttype.standard_type
+    return ttype
 
 
 CSSFILE_TEMPLATE = '''\
@@ -914,28 +928,40 @@ class HtmlFormatter(Formatter):
                 'data-removed-offset="%d" data-removed-by="%d">%s</span>'
                 % (offset, removed_by, escape_html(label)))
 
-    def _review_span_opener(self, ttype):
-        """Return the token opening span, mirroring _format_lines caching."""
+    def _get_span_opener(self, ttype):
+        """Return the opening ``<span>`` tag for a token type.
+
+        The result is cached by the effective (standard) token type, so
+        namespace-bound custom types are styled and titled exactly like
+        the standard type they map to, and custom names from different
+        namespaces that happen to be tuple-equal do not share a cache
+        entry unless they map to the same standard type.
+        """
+        effective = _effective_ttype(ttype)
         try:
-            return self.span_element_openers[ttype]
+            return self.span_element_openers[effective]
         except KeyError:
-            title = ' title="{}"'.format('.'.join(ttype)) \
+            title = ' title="{}"'.format('.'.join(effective)) \
                 if self.debug_token_types else ''
             if self.noclasses:
-                css_style = self._get_css_inline_styles(ttype)
+                css_style = self._get_css_inline_styles(effective)
                 if css_style:
                     css_style = self.class2style[css_style][0]
                     cspan = f'<span style="{css_style}"{title}>'
                 else:
                     cspan = ''
             else:
-                css_class = self._get_css_classes(ttype)
+                css_class = self._get_css_classes(effective)
                 if css_class:
                     cspan = f'<span class="{css_class}"{title}>'
                 else:
                     cspan = ''
-            self.span_element_openers[ttype] = cspan
+            self.span_element_openers[effective] = cspan
             return cspan
+
+    def _review_span_opener(self, ttype):
+        """Return the token opening span, mirroring _format_lines caching."""
+        return self._get_span_opener(ttype)
 
     def _format_review_lines(self, tokensource):
         """Format the annotated review token stream one source line at a time.
@@ -1023,36 +1049,18 @@ class HtmlFormatter(Formatter):
         Just format the tokens, without any wrapping tags.
         Yield individual lines.
         """
-        nocls = self.noclasses
         lsep = self.lineseparator
         tagsfile = self.tagsfile
 
         lspan = ''
         line = []
         for ttype, value in tokensource:
-            try:
-                cspan = self.span_element_openers[ttype]
-            except KeyError:
-                title = ' title="{}"'.format('.'.join(ttype)) \
-                    if self.debug_token_types else ''
-                if nocls:
-                    css_style = self._get_css_inline_styles(ttype)
-                    if css_style:
-                        css_style = self.class2style[css_style][0]
-                        cspan = f'<span style="{css_style}"{title}>'
-                    else:
-                        cspan = ''
-                else:
-                    css_class = self._get_css_classes(ttype)
-                    if css_class:
-                        cspan = f'<span class="{css_class}"{title}>'
-                    else:
-                        cspan = ''
-                self.span_element_openers[ttype] = cspan
+            cspan = self._get_span_opener(ttype)
+            effective_ttype = _effective_ttype(ttype)
 
             parts = self._translate_parts(value)
 
-            if tagsfile and ttype in Token.Name:
+            if tagsfile and effective_ttype in Token.Name:
                 filename, linenumber = self._lookup_ctag(value)
                 if linenumber:
                     base, filename = os.path.split(filename)

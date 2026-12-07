@@ -97,6 +97,109 @@ if you want to supply a token from the command line):
     Token.Literal.String
 
 
+Raw token namespaces
+====================
+
+Raw token files produced by :class:`~pygments.formatters.other.RawTokenFormatter`
+store each token type as its ``repr()`` (for example ``Token.Name.Function``)
+together with the token text.  Projects may additionally use custom type
+names that are not part of the standard token hierarchy.  The traditional
+:class:`~pygments.lexers.special.RawTokenLexer` resolves every dotted name on the
+global :data:`Token` tree, so such custom names are attached to that global
+tree while reading and the same custom name used by different projects can
+no longer be classified per project.
+
+:class:`pygments.token.RawTokenNamespace` solves this by binding a
+project's full custom type names to standard token types from
+:data:`STANDARD_TYPES`:
+
+.. sourcecode:: python
+
+    from pygments.token import RawTokenNamespace, Name, Keyword
+
+    acme_namespace = RawTokenNamespace({
+        'Token.Acme.Function': Name.Function,
+        'Token.Acme.Keyword': Keyword,
+        # Two original names may map to the same standard type.
+        'Token.Acme.Method': Name.Function,
+    })
+
+The keys must be full names starting with ``Token.``; every dot-separated
+segment after that prefix must start with an uppercase ASCII letter and
+otherwise contain only ASCII letters, digits and underscores (for example
+``Token.Acme.Function`` or ``Token.Acme.Impl2``).  A name that coincides
+with the ``repr()`` of a standard token type (such as ``Token.Keyword``),
+a name violating these rules, or a target that is not a key of
+:data:`STANDARD_TYPES` raises :exc:`ValueError`.  An empty mapping is
+allowed.  The mapping is copied when the namespace is constructed, so later
+modifying the dictionary passed to the constructor does not change the
+namespace.
+
+Importing a raw token file with the namespace resolves the standard type
+``repr()`` strings to the existing standard token objects and the registered
+custom names to namespace-bound token types.  Reading any record never
+creates a type on the global :data:`Token` tree; names that are neither
+standard ``repr()`` strings nor registered, as well as malformed record
+lines, follow the usual bad-record rules and produce ``Token.Error`` tokens.
+Compressed (``gz``/``bz2``) input works unchanged:
+
+.. sourcecode:: python
+
+    from pygments import lex
+    from pygments.lexers import RawTokenLexer
+
+    with open('acme.raw', 'rb') as raw_file:
+        raw = raw_file.read()
+
+    # Materialize the list so the same tokens can be written back and
+    # rendered to HTML.
+    tokens = list(lex(raw, RawTokenLexer(token_namespace=acme_namespace)))
+
+To save the token stream back as raw data, pass the same namespace to
+:class:`~pygments.formatters.other.RawTokenFormatter`.  Custom items are written
+with their complete original names, so the two names mapped to
+``Name.Function`` above are still written as ``Token.Acme.Function`` and
+``Token.Acme.Method`` respectively:
+
+.. sourcecode:: python
+
+    from pygments import format
+    from pygments.formatters import RawTokenFormatter
+
+    raw_again = format(
+        tokens, RawTokenFormatter(token_namespace=acme_namespace))
+
+A formatter configured with one namespace rejects custom token types that
+belong to another namespace with :exc:`ValueError`, even when the two
+namespace mappings are identical; standard token types are always written as
+usual.
+
+For an HTML preview, pass the token stream to an ordinary
+:class:`~pygments.formatters.html.HtmlFormatter`; no namespace option is needed
+there because each namespace-bound token carries its mapped standard type.
+Its text is rendered unchanged, its CSS class and inline style are those of
+the mapped standard type, and with ``debug_token_types=True`` its ``title``
+attribute shows the mapped standard type's dotted name (for example
+``title="Name.Function"``):
+
+.. sourcecode:: python
+
+    from pygments.formatters import HtmlFormatter
+
+    html = format(tokens, HtmlFormatter(debug_token_types=True))
+
+Because every custom token remembers its own namespace and mapping, a single
+shared ``HtmlFormatter`` can receive interleaved records from several
+projects and each item is displayed according to its own project's
+classification, even when two projects use the same custom name for
+different standard types.  Raw read/write usage without a
+``token_namespace`` option keeps the traditional behavior exactly.
+
+API reference
+~~~~~~~~~~~~~
+
+.. autoclass:: RawTokenNamespace
+
 Keyword Tokens
 ==============
 

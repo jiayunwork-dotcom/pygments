@@ -10,7 +10,7 @@
 
 from pygments.formatter import Formatter
 from pygments.util import get_choice_opt
-from pygments.token import Token
+from pygments.token import Token, RawTokenType, RawTokenNamespace
 from pygments.console import colorize
 
 __all__ = ['NullFormatter', 'RawTokenFormatter', 'TestcaseFormatter']
@@ -52,6 +52,46 @@ class RawTokenFormatter(Formatter):
 
         .. versionadded:: 0.11
 
+    `token_namespace`
+        An optional :class:`~pygments.token.RawTokenNamespace` used when
+        writing token streams that contain project-specific custom type
+        names read with ``RawTokenLexer(token_namespace=...)``.  Custom
+        token types belonging to this namespace are written back with
+        their full registered original name, even when several names map
+        to the same standard type.  Custom token types belonging to a
+        different namespace raise :exc:`ValueError`, even if the two
+        namespace mappings are identical.  Standard token types are
+        always written using their ordinary ``repr``.  When the option is
+        omitted, the historical output behaviour is unchanged and
+        namespace-bound custom token types are rejected.
+
+        .. versionadded:: 2.20
+
+    A typical import/round-trip/HTML-preview workflow is::
+
+        from pygments import lex, format
+        from pygments.token import RawTokenNamespace, Name
+        from pygments.lexers import RawTokenLexer
+        from pygments.formatters import RawTokenFormatter, HtmlFormatter
+
+        namespace = RawTokenNamespace({
+            'Token.Project.Function': Name.Function,
+        })
+
+        # Import a raw token file produced by a project.  Materialize the
+        # token list so it can be formatted more than once.
+        tokens = list(lex(raw_file_contents,
+                          RawTokenLexer(token_namespace=namespace)))
+
+        # Save the tokens back as raw data, preserving the original names.
+        raw_again = format(tokens,
+                           RawTokenFormatter(token_namespace=namespace))
+
+        # Preview with HTML; the custom tokens are styled like
+        # Token.Name.Function (and get title="Name.Function" when
+        # debug_token_types is enabled).
+        html = format(tokens, HtmlFormatter(debug_token_types=True))
+
     """
     name = 'Raw tokens'
     aliases = ['raw', 'tokens']
@@ -67,6 +107,12 @@ class RawTokenFormatter(Formatter):
         self.encoding = 'ascii'  # let pygments.format() do the right thing
         self.compress = get_choice_opt(options, 'compress',
                                        ['', 'none', 'gz', 'bz2'], '')
+        self.token_namespace = options.get('token_namespace')
+        if (self.token_namespace is not None and
+                not isinstance(self.token_namespace, RawTokenNamespace)):
+            raise TypeError(
+                'token_namespace must be a pygments.token.RawTokenNamespace '
+                'instance or None')
         self.error_color = options.get('error_color', None)
         if self.error_color is True:
             self.error_color = 'red'
@@ -75,6 +121,16 @@ class RawTokenFormatter(Formatter):
                 colorize(self.error_color, '')
             except KeyError:
                 raise ValueError(f"Invalid color {self.error_color!r} specified")
+
+    def _check_token_namespace(self, ttype):
+        """Reject custom token types that do not belong to this namespace."""
+        if isinstance(ttype, RawTokenType):
+            if (self.token_namespace is None or
+                    ttype.namespace is not self.token_namespace):
+                raise ValueError(
+                    'Cannot write raw token type %r: it is registered in a '
+                    'RawTokenNamespace different from the one configured '
+                    'for this RawTokenFormatter' % ttype.raw_name)
 
     def format(self, tokensource, outfile):
         try:
@@ -104,6 +160,7 @@ class RawTokenFormatter(Formatter):
 
         if self.error_color:
             for ttype, value in tokensource:
+                self._check_token_namespace(ttype)
                 line = b"%r\t%r\n" % (ttype, value)
                 if ttype is Token.Error:
                     write(colorize(self.error_color, line))
@@ -111,6 +168,7 @@ class RawTokenFormatter(Formatter):
                     write(line)
         else:
             for ttype, value in tokensource:
+                self._check_token_namespace(ttype)
                 write(b"%r\t%r\n" % (ttype, value))
         flush()
 
